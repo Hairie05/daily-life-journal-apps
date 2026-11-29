@@ -214,7 +214,7 @@ class _JournalPageState extends State<JournalPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Daily Life'),
+        title: const Text('Lovely Daily Life'),
         centerTitle: true,
         actions: [
           IconButton(

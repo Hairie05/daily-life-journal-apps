@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "89990515104",
+    "project_id": "lab-mad-task1",
+    "storage_bucket": "lab-mad-task1.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:89990515104:android:10e038613ee69ff4b07cc5",
+        "android_client_info": {
+          "package_name": "com.hairie.task1"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDIt9zwp0Prb4WBoY3qzpKm9fYgkwPFKf0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

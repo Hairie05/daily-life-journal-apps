@@ -1,15 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:geolocator/geolocator.dart';
-import 'package:image_picker/image_picker.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/entry.dart';
-import 'history_page.dart';
+import 'entry_form_page.dart';
 
 class JournalPage extends StatefulWidget {
   const JournalPage({super.key});
@@ -19,262 +17,71 @@ class JournalPage extends StatefulWidget {
 }
 
 class _JournalPageState extends State<JournalPage> {
-  final _controller = TextEditingController();
-  String? _imagePath;
-  double? _lat;
-  double? _lng;
-  String? _locationMessage;
-  bool _canOpenSettings = false;
-  bool _busy = false;
-  List<Entry> _entries = [];
+  String? _lastPath;
+  double? _lastLat;
+  double? _lastLng;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    _loadLastCapture();
   }
 
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  // ---------- Local caching (SharedPreferences) ----------
-
-  Future<void> _load() async {
+  // Local cache (SharedPreferences): works offline and after a full restart.
+  Future<void> _loadLastCapture() async {
     final p = await SharedPreferences.getInstance();
-    final raw = p.getString('entries');
     var path = p.getString('last_image_path');
     if (path != null && !File(path).existsSync()) path = null;
     if (!mounted) return;
     setState(() {
-      _imagePath = path;
-      _lat = p.getDouble('last_lat');
-      _lng = p.getDouble('last_lng');
-      if (raw != null) {
-        _entries = (jsonDecode(raw) as List)
-            .map((e) => Entry.fromJson(e as Map<String, dynamic>))
-            .toList();
-      }
+      _lastPath = path;
+      _lastLat = p.getDouble('last_lat');
+      _lastLng = p.getDouble('last_lng');
     });
   }
 
-  Future<void> _saveEntry() async {
-    final text = _controller.text.trim();
-    if (text.isEmpty) {
-      _snack('Write something first.');
-      return;
-    }
-    final entry = Entry(
-      text: text,
-      time: DateTime.now().toString().substring(0, 16),
-      imagePath: _imagePath,
-      lat: _lat,
-      lng: _lng,
-    );
-    final list = [entry, ..._entries];
-    final p = await SharedPreferences.getInstance();
-    await p.setString('entries', jsonEncode(list.map((e) => e.toJson()).toList()));
-    if (!mounted) return;
-    setState(() {
-      _entries = list;
-      _controller.clear();
-    });
+  void _openForm([Entry? entry]) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => EntryFormPage(entry: entry)),
+    ).then((_) => _loadLastCapture());
   }
 
-  Future<void> _clearAll() async {
+  Future<void> _delete(Entry e) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
-        title: const Text('Clear all data?'),
-        content: const Text('This deletes all entries and photos.'),
+        title: const Text('Delete entry?'),
+        content: Text('"${e.title}" will be removed.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(c, false),
               child: const Text('Cancel')),
           TextButton(
               onPressed: () => Navigator.pop(c, true),
-              child: const Text('Clear')),
+              child: const Text('Delete')),
         ],
       ),
     );
     if (ok != true) return;
-    final paths = {..._entries.map((e) => e.imagePath), _imagePath}.whereType<String>();
-    for (final path in paths) {
-      final f = File(path);
-      if (f.existsSync()) await f.delete();
-    }
-    final p = await SharedPreferences.getInstance();
-    await p.clear();
-    if (!mounted) return;
-    setState(() {
-      _entries = [];
-      _imagePath = null;
-      _lat = null;
-      _lng = null;
-      _locationMessage = null;
-      _canOpenSettings = false;
-    });
-  }
-
-  // ---------- Sensors: camera + GPS ----------
-
-  Future<void> _capture() async {
-    setState(() => _busy = true);
     try {
-      final cam = await Permission.camera.request();
-      if (!cam.isGranted) {
-        _snack('Camera permission is needed to take a photo.',
-            settings: cam.isPermanentlyDenied);
-        return;
-      }
-      final shot = await ImagePicker()
-          .pickImage(source: ImageSource.camera, imageQuality: 80);
-      if (shot == null) return;
-
-      // Copy to permanent storage so the file survives app restarts.
-      final dir = await getApplicationDocumentsDirectory();
-      final saved = await File(shot.path).copy(
-          '${dir.path}/photo_${DateTime.now().millisecondsSinceEpoch}.jpg');
-
-      await _fetchLocation();
-
-      // Cache locally before anything is pushed to the cloud.
-      final p = await SharedPreferences.getInstance();
-      await p.setString('last_image_path', saved.path);
-      if (_lat != null && _lng != null) {
-        await p.setDouble('last_lat', _lat!);
-        await p.setDouble('last_lng', _lng!);
-      } else {
-        await p.remove('last_lat');
-        await p.remove('last_lng');
-      }
-      if (mounted) setState(() => _imagePath = saved.path);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  /// Never throws: if location is denied the photo is still kept.
-  Future<void> _fetchLocation() async {
-    _lat = null;
-    _lng = null;
-    _locationMessage = null;
-    _canOpenSettings = false;
-
-    if (!await Geolocator.isLocationServiceEnabled()) {
-      _locationMessage = 'Location is turned off on this device.';
-      return;
-    }
-    var perm = await Geolocator.checkPermission();
-    if (perm == LocationPermission.denied) {
-      perm = await Geolocator.requestPermission();
-    }
-    if (perm == LocationPermission.denied) {
-      _locationMessage = 'Location permission denied. Photo saved without coordinates.';
-      return;
-    }
-    if (perm == LocationPermission.deniedForever) {
-      _locationMessage = 'Location permission is permanently denied. Enable it in Settings.';
-      _canOpenSettings = true;
-      return;
-    }
-    try {
-      final pos = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 15),
-        ),
-      );
-      _lat = pos.latitude;
-      _lng = pos.longitude;
+      await FirebaseFirestore.instance
+          .collection('entries')
+          .doc(e.id)
+          .delete()
+          .timeout(const Duration(seconds: 10));
     } catch (_) {
-      _locationMessage = 'Could not get a GPS fix. Try again.';
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Could not delete right now. Check your connection.')));
+      }
     }
-  }
-
-  void _snack(String msg, {bool settings = false}) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text(msg),
-      action: settings
-          ? SnackBarAction(label: 'Settings', onPressed: openAppSettings)
-          : null,
-    ));
-  }
-
-  String? get _coords => (_lat == null || _lng == null)
-      ? null
-      : '${_lat!.toStringAsFixed(5)}, ${_lng!.toStringAsFixed(5)}';
-
-  // ---------- UI ----------
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Lovely Daily Life'),
-        centerTitle: true,
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.delete_outline),
-            tooltip: 'Clear all data',
-            onPressed: _clearAll,
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            _lastCaptureCard(),
-            if (_locationMessage != null) _banner(),
-            const SizedBox(height: 16),
-            TextField(
-              controller: _controller,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: 'How was your day?',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: _busy ? null : _capture,
-                    child: Text(_busy ? 'Please wait...' : 'Take Photo'),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: _saveEntry,
-                    child: const Text('Save Entry'),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            OutlinedButton(
-              onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                    builder: (_) => HistoryPage(entries: _entries)),
-              ),
-              child: Text('View Entries (${_entries.length})'),
-            ),
-          ],
-        ),
-      ),
-    );
   }
 
   Widget _lastCaptureCard() {
     final cs = Theme.of(context).colorScheme;
     return Container(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: cs.primaryContainer,
@@ -284,15 +91,15 @@ class _JournalPageState extends State<JournalPage> {
         children: [
           ClipRRect(
             borderRadius: BorderRadius.circular(12),
-            child: _imagePath == null
+            child: _lastPath == null
                 ? Container(
-              width: 110,
-              height: 110,
+              width: 90,
+              height: 90,
               color: cs.surface,
-              child: const Icon(Icons.photo_camera_outlined, size: 40),
+              child: const Icon(Icons.photo_camera_outlined, size: 36),
             )
-                : Image.file(File(_imagePath!),
-                width: 110, height: 110, fit: BoxFit.cover),
+                : Image.file(File(_lastPath!),
+                width: 90, height: 90, fit: BoxFit.cover),
           ),
           const SizedBox(width: 16),
           Expanded(
@@ -306,7 +113,11 @@ class _JournalPageState extends State<JournalPage> {
                   children: [
                     const Icon(Icons.location_on, size: 18),
                     const SizedBox(width: 4),
-                    Expanded(child: Text(_coords ?? 'No coordinates')),
+                    Expanded(
+                      child: Text(_lastLat == null || _lastLng == null
+                          ? 'No coordinates'
+                          : '${_lastLat!.toStringAsFixed(5)}, ${_lastLng!.toStringAsFixed(5)}'),
+                    ),
                   ],
                 ),
               ],
@@ -317,27 +128,108 @@ class _JournalPageState extends State<JournalPage> {
     );
   }
 
-  Widget _banner() {
-    return Container(
-      margin: const EdgeInsets.only(top: 12),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: Colors.orange.shade100,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        children: [
-          const Icon(Icons.warning_amber, color: Colors.deepOrange),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(_locationMessage!,
-                style: const TextStyle(color: Colors.black87)),
+  @override
+  Widget build(BuildContext context) {
+    final user = FirebaseAuth.instance.currentUser!;
+    final stream = FirebaseFirestore.instance
+        .collection('entries')
+        .where('uid', isEqualTo: user.uid)
+        .snapshots();
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Daily Life'),
+        centerTitle: true,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.logout),
+            tooltip: 'Log out',
+            onPressed: () => FirebaseAuth.instance.signOut(),
           ),
-          if (_canOpenSettings)
-            TextButton(
-              onPressed: Geolocator.openAppSettings,
-              child: const Text('Settings'),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton(
+        onPressed: () => _openForm(),
+        child: const Icon(Icons.add),
+      ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+            child: Row(
+              children: [
+                const Icon(Icons.person_outline),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(user.email ?? 'Signed in',
+                      overflow: TextOverflow.ellipsis),
+                ),
+              ],
             ),
+          ),
+          _lastCaptureCard(),
+          Expanded(
+            child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+              stream: stream,
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Text(
+                            'Could not load entries. Check your connection and try again.',
+                            textAlign: TextAlign.center),
+                      ));
+                }
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                final entries = snapshot.data!.docs.map(Entry.fromDoc).toList()
+                  ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+                if (entries.isEmpty) {
+                  return const Center(
+                      child: Text('No entries yet. Tap + to add one.'));
+                }
+                return ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 80),
+                  itemCount: entries.length,
+                  itemBuilder: (context, i) {
+                    final e = entries[i];
+                    final coords = (e.lat != null && e.lng != null)
+                        ? '\n📍 ${e.lat!.toStringAsFixed(4)}, ${e.lng!.toStringAsFixed(4)}'
+                        : '';
+                    return Card(
+                      child: ListTile(
+                        leading: e.photoBase64 == null
+                            ? const Icon(Icons.article_outlined, size: 40)
+                            : ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Image.memory(
+                            base64Decode(e.photoBase64!),
+                            width: 56,
+                            height: 56,
+                            fit: BoxFit.cover,
+                            gaplessPlayback: true,
+                          ),
+                        ),
+                        title: Text(e.title,
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                        subtitle: Text('${e.text}\n${e.timeLabel}$coords',
+                            maxLines: 4, overflow: TextOverflow.ellipsis),
+                        isThreeLine: true,
+                        onTap: () => _openForm(e),
+                        trailing: IconButton(
+                          icon: const Icon(Icons.delete_outline),
+                          tooltip: 'Delete',
+                          onPressed: () => _delete(e),
+                        ),
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
         ],
       ),
     );

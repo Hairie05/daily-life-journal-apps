@@ -8,6 +8,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/entry.dart';
 import 'entry_form_page.dart';
+import 'quiz_page.dart';
+import 'reader_page.dart';
 
 class JournalPage extends StatefulWidget {
   const JournalPage({super.key});
@@ -45,6 +47,10 @@ class _JournalPageState extends State<JournalPage> {
       context,
       MaterialPageRoute(builder: (_) => EntryFormPage(entry: entry)),
     ).then((_) => _loadLastCapture());
+  }
+
+  void _openPage(Widget page) {
+    Navigator.push(context, MaterialPageRoute(builder: (_) => page));
   }
 
   Future<void> _delete(Entry e) async {
@@ -168,6 +174,26 @@ class _JournalPageState extends State<JournalPage> {
             ),
           ),
           _lastCaptureCard(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => _openPage(const QuizPage()),
+                    child: const Text('Quiz'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => _openPage(const ReaderPage()),
+                    child: const Text('Reader'),
+                  ),
+                ),
+              ],
+            ),
+          ),
           Expanded(
             child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
               stream: stream,
